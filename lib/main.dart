@@ -1,8 +1,21 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:http/http.dart' as http;
+import 'package:provider/provider.dart';
+
+// Import disesuaikan dengan folder di screenshot VS Code kamu
+import 'character_model.dart'; 
+import 'db_helper.dart';
+import 'provider/counter_provider.dart'; 
+import 'provider/counter_screen.dart'; 
 
 void main() {
-  runApp(const MyApp());
+  runApp(
+    ChangeNotifierProvider(
+      create: (context) => CounterProvider(),
+      child: const MyApp(),
+    ),
+  );
 }
 
 class MyApp extends StatelessWidget {
@@ -11,73 +24,167 @@ class MyApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
-      home: const ScreenNotification(),
+      title: 'Gabungan SQLite & Provider',
+      theme: ThemeData.dark(useMaterial3: true),
+      home: const CharacterListScreen(), 
     );
   }
 }
 
-class ScreenNotification extends StatefulWidget {
-  const ScreenNotification({super.key});
+class CharacterListScreen extends StatefulWidget {
+  const CharacterListScreen({super.key});
 
   @override
-  State<ScreenNotification> createState() => _ScreenNotificationState();
+  State<CharacterListScreen> createState() => _CharacterListScreenState();
 }
 
-class _ScreenNotificationState extends State<ScreenNotification> {
-  final FlutterLocalNotificationsPlugin flutterLocalNotificationsPlugin =
-      FlutterLocalNotificationsPlugin();
+class _CharacterListScreenState extends State<CharacterListScreen> {
+  List<Character> _characters = [];
+  bool _isLoading = false;
 
   @override
   void initState() {
     super.initState();
-    _initializeNotifications();
+    _loadFromLocal();
   }
 
-  Future<void> _initializeNotifications() async {
-    await flutterLocalNotificationsPlugin.initialize(
-      settings: const InitializationSettings(
-        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+  Future<void> _loadFromLocal() async {
+    setState(() => _isLoading = true);
+    final localData = await DatabaseHelper.instance.getAllCharacters();
+    setState(() {
+      _characters = localData;
+      _isLoading = false;
+    });
+  }
+
+  Future<void> _deleteAllData() async {
+    bool? confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Hapus Semua Data?'),
+        content: const Text('apakah anda yakin?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Batal'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Hapus', style: TextStyle(color: Colors.red)),
+          ),
+        ],
       ),
     );
-    flutterLocalNotificationsPlugin
-        .resolvePlatformSpecificImplementation<
-          AndroidFlutterLocalNotificationsPlugin
-        >()
-        ?.requestNotificationsPermission();
-  }
 
-  Future<void> _showNotification() async {
-    const AndroidNotificationDetails androidNotificationDetails =
-        AndroidNotificationDetails(
-          'channel_utama',
-          'Channel Name',
-          channelDescription: "ini adalah kanal untuk aplikasi flutter",
-          importance: Importance.max,
-          priority: Priority.high,
-          ticker: 'ticker',
+    if (confirm != true) return;
+
+    setState(() => _isLoading = true);
+
+    try {
+      await DatabaseHelper.instance.clearTable();
+      setState(() {
+        _characters.clear();
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Semua data berhasil dihapus.')),
         );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Terjadi kesalahan: $e')),
+        );
+      }
+    } finally {
+      setState(() => _isLoading = false);
+    }
+  }
 
-    await flutterLocalNotificationsPlugin.show(
-      id: 0,
-      title: "halo",
-      body: 'ini adalah contoh notifikasi',
-      notificationDetails: const NotificationDetails(
-        android: androidNotificationDetails,
-      ),
-    );
+  Future<void> _fetchFromAPI() async {
+    setState(() => _isLoading = true);
+
+    try {
+      final response = await http.get(
+        Uri.parse('https://jsonplaceholder.typicode.com/users'),
+      );
+
+      if (response.statusCode == 200) {
+        final List<dynamic> dataJson = json.decode(response.body);
+        await DatabaseHelper.instance.clearTable();
+        List<Character> freshCharacters = [];
+
+        for (var item in dataJson) {
+          final char = Character.fromMap(item);
+          freshCharacters.add(char);
+          await DatabaseHelper.instance.insertCharacter(char);
+        }
+
+        setState(() => _characters = freshCharacters);
+
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Berhasil sync data dari server!')),
+          );
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Gagal konek internet, pastikan online.')),
+        );
+      }
+    } finally {
+      setState(() => _isLoading = false);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('Contoh Notifikasi')),
-      body: Center(
-        child: ElevatedButton(
-          onPressed: _showNotification,
-          child: const Text('Tampilkan Notifikasi'),
-        ),
+      appBar: AppBar(
+        title: const Text('Ensiklopedia NPC'),
+        actions: [
+          IconButton(
+            icon: const Icon(Icons.delete_forever, color: Colors.redAccent),
+            tooltip: 'Hapus Semua Data',
+            onPressed: _characters.isEmpty ? null : _deleteAllData,
+          ),
+          IconButton(
+            icon: const Icon(Icons.cloud_download),
+            tooltip: 'Sync dari Server',
+            onPressed: _fetchFromAPI,
+          ),
+          IconButton(
+            icon: const Icon(Icons.calculate, color: Colors.blueAccent),
+            tooltip: 'Buka Counter Provider',
+            onPressed: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(builder: (context) => const CounterScreen()),
+              );
+            },
+          ),
+        ],
       ),
+      body: _isLoading
+          ? const Center(child: CircularProgressIndicator())
+          : _characters.isEmpty
+          ? const Center(child: Text('Data kosong.'))
+          : ListView.builder(
+              itemCount: _characters.length,
+              itemBuilder: (context, index) {
+                final char = _characters[index];
+                return ListTile(
+                  leading: CircleAvatar(
+                    backgroundColor: Colors.deepPurple,
+                    child: Text(char.id.toString()),
+                  ),
+                  title: Text(char.name),
+                  subtitle: Text('Username: ${char.username}'),
+                );
+              },
+            ),
     );
   }
 }
